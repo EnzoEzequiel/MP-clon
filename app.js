@@ -34,6 +34,9 @@ const contacts = [
   { id: "camila", name: "Alberto Gimenez Britez", alias: "Alberto.05", initials: "AB", bank: "Banco del Sur", color: "#edf2e8", recent: false },
 ];
 
+const savedContactsKey = "libre-bank-saved-contacts";
+const savedContacts = [];
+
 const destinationAccounts = [
   { id: "digital", name: "Mercado Pago", institution: " ", mark: "MP" },
   { id: "savings", name: "Naranja Digital Compañia Financiera S.A.", institution: " ", mark: "NX" },
@@ -121,6 +124,84 @@ function escapeHTML(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]);
+}
+
+function formatCuil(value) {
+  return `${value.slice(0, 2)}-${value.slice(2, 10)}-${value.slice(10)}`;
+}
+
+function createSavedContact({ id, name, alias, cuil }) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("es-AR");
+  return {
+    id,
+    name,
+    alias,
+    cuil,
+    initials,
+    bank: "Mercado Pago",
+    color: "#e6f3ed",
+    recent: true,
+    destinationAccountIds: ["digital"],
+  };
+}
+
+function loadSavedContacts() {
+  let serialized;
+  try {
+    serialized = localStorage.getItem(savedContactsKey);
+  } catch (error) {
+    if (error && error.name === "SecurityError") {
+      showToast("El navegador no permite acceder al almacenamiento local.");
+      return;
+    }
+    throw error;
+  }
+  if (!serialized) return;
+
+  let records;
+  try {
+    records = JSON.parse(serialized);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      showToast("No se pudieron cargar los contactos guardados: los datos locales no son válidos.");
+      return;
+    }
+    throw error;
+  }
+  if (!Array.isArray(records)) {
+    showToast("No se pudieron cargar los contactos guardados: el formato local no es válido.");
+    return;
+  }
+
+  const aliases = new Set(contacts.map((contact) => contact.alias.toLocaleLowerCase("es-AR")));
+  const ids = new Set(contacts.map((contact) => contact.id));
+  const restored = [];
+  for (const record of records) {
+    if (!record || typeof record.id !== "string" || !record.id
+      || typeof record.name !== "string" || !record.name.trim()
+      || typeof record.alias !== "string" || !record.alias.trim()
+      || typeof record.cuil !== "string" || !/^\d{11}$/.test(record.cuil)) {
+      showToast("No se pudieron cargar los contactos guardados: hay información incompleta.");
+      return;
+    }
+
+    const aliasKey = record.alias.trim().toLocaleLowerCase("es-AR");
+    if (ids.has(record.id) || aliases.has(aliasKey)) {
+      showToast("No se pudieron cargar los contactos guardados: hay datos duplicados.");
+      return;
+    }
+    ids.add(record.id);
+    aliases.add(aliasKey);
+    restored.push(createSavedContact({
+      id: record.id,
+      name: record.name.trim(),
+      alias: record.alias.trim(),
+      cuil: record.cuil,
+    }));
+  }
+
+  savedContacts.push(...restored);
+  contacts.push(...restored);
 }
 
 function brandLockup() {
@@ -242,9 +323,9 @@ function toolbar(backLabel = "Volver") {
 }
 
 function contactRow(contact) {
-  return `<button class="contact-row" data-action="select-recipient" data-id="${contact.id}">
-    <span class="contact-avatar">${contact.initials}</span>
-    <span class="contact-copy"><strong>${contact.name}</strong><span>Alias: ${contact.alias}</span></span>
+  return `<button class="contact-row" data-action="select-recipient" data-id="${escapeHTML(contact.id)}">
+    <span class="contact-avatar">${escapeHTML(contact.initials)}</span>
+    <span class="contact-copy"><strong>${escapeHTML(contact.name)}</strong><span>Alias: ${escapeHTML(contact.alias)}</span></span>
     <span class="contact-options" aria-hidden="true">${icon("moreVertical")}</span>
   </button>`;
 }
@@ -271,12 +352,15 @@ function accountTemplate() {
   const accounts = recipient.destinationAccountIds
     ? destinationAccounts.filter((account) => recipient.destinationAccountIds.includes(account.id))
     : destinationAccounts;
+  const recipientIdentifier = recipient.cuil
+    ? `CUIL: ${formatCuil(recipient.cuil)}`
+    : "CUIT: 20-22710277-3";
   return `<section class="view flow-view account-view">
     <div class="flow-toolbar"><button class="icon-button back-button" data-action="back" aria-label="Volver">${icon("arrowLeft")}</button></div>
     <h1 class="flow-title">Elegí la cuenta</h1>
-    <div class="account-recipient"><strong>${recipient.name}</strong><span>CUIT: 20-22710277-3</span></div>
+    <div class="account-recipient"><strong>${escapeHTML(recipient.name)}</strong><span>${escapeHTML(recipientIdentifier)}</span></div>
     <div class="account-list">
-      ${accounts.map((account) => `<button class="account-row" data-action="select-account" data-id="${account.id}"><span class="account-mark">${account.mark}</span><span class="account-copy"><strong>${account.name}</strong><span>${account.institution} · Alias: ${recipient.alias}</span></span>${icon("chevron", "chevron")}</button>`).join("")}
+      ${accounts.map((account) => `<button class="account-row" data-action="select-account" data-id="${account.id}"><span class="account-mark">${account.mark}</span><span class="account-copy"><strong>${account.name}</strong><span>${account.institution} · Alias: ${escapeHTML(recipient.alias)}</span></span>${icon("chevron", "chevron")}</button>`).join("")}
     </div>
   </section>`;
 }
@@ -295,7 +379,7 @@ function amountTemplate() {
     <div class="amount-heading"><h1 class="flow-title">Ingresá el monto</h1></div>
     <div class="amount-recipient">
       <span class="amount-recipient-avatar"><img src="logo-libre-bank.png" alt=""></span>
-      <div class="amount-recipient-copy"><strong>${state.recipient.name}</strong><span>Alias: ${state.recipient.alias}</span><button class="inline-action" data-action="toast" data-message="Motivo: Varios">Motivo: Varios ${icon("arrowRight")}</button></div>
+      <div class="amount-recipient-copy"><strong>${escapeHTML(state.recipient.name)}</strong><span>Alias: ${escapeHTML(state.recipient.alias)}</span><button class="inline-action" data-action="toast" data-message="Motivo: Varios">Motivo: Varios ${icon("arrowRight")}</button></div>
     </div>
     <div class="amount-display ${state.amountDigits ? "" : "is-placeholder"}" aria-live="polite"><span class="amount-currency">$</span><span class="amount-number">${amountDisplay()}</span><span class="amount-caret"></span></div>
     <div class="available-balance"><span>Disponible: <strong>${state.showBalance ? `$ ${money(sourceAccounts[state.sourceAccount].balance)}` : "••••••"}</strong></span><button class="balance-visibility" data-action="toggle-balance" aria-label="${state.showBalance ? "Ocultar" : "Mostrar"} saldo">${icon(state.showBalance ? "eye" : "eyeOff")}</button></div>
@@ -317,7 +401,7 @@ function reviewTemplate() {
     <div class="flow-toolbar review-toolbar"><button class="icon-button back-button" data-action="back" aria-label="Volver">${icon("arrowLeft")}</button></div>
     <div class="review-recipient">
       <span class="review-recipient-logo"><img src="logo-libre-bank.png" alt=""></span>
-      <div><strong>${recipient.name}</strong><span>Alias: ${recipient.alias}</span></div>
+      <div><strong>${escapeHTML(recipient.name)}</strong><span>Alias: ${escapeHTML(recipient.alias)}</span></div>
     </div>
     <div class="review-summary-spacer" aria-hidden="true"></div>
     <div class="total-card"><span>Total</span><strong>$ ${money(amount, amount % 1 ? 2 : 0)}</strong></div>
@@ -345,7 +429,7 @@ function successTemplate() {
       <h1>Transferiste $ ${money(amount, amount % 1 ? 2 : 0)}</h1>
       <div class="success-details">
         <span class="success-recipient-logo"><img src="logo-libre-bank.png" alt=""></span>
-        <div><strong>${recipient.name}</strong><span>Alias: ${recipient.alias}</span><span>${state.destinationAccount.name}</span></div>
+        <div><strong>${escapeHTML(recipient.name)}</strong><span>Alias: ${escapeHTML(recipient.alias)}</span><span>${state.destinationAccount.name}</span></div>
       </div>
       ${state.successPromoDismissed ? "" : `<aside class="success-promo">
         <div class="success-promo-copy">
@@ -383,6 +467,40 @@ function secondaryTemplate(page) {
   return `<section class="view with-nav simple-page">${brandLockup()}<span class="eyebrow">Libre Bank</span><h1>${config.title}</h1><p class="flow-description">${config.subtitle}</p>${cards}${bottomNav()}</section>`;
 }
 
+function aliasesTemplate() {
+  const contactCards = savedContacts.length
+    ? `<div class="saved-alias-list">${savedContacts.map((contact) => `<article class="saved-alias-card">
+        <strong>${escapeHTML(contact.name)}</strong>
+        <span>Alias: ${escapeHTML(contact.alias)}</span>
+        <span>CUIL: ${escapeHTML(formatCuil(contact.cuil))}</span>
+        <span>Cuenta de destino: Mercado Pago</span>
+      </article>`).join("")}</div>`
+    : `<div class="empty-state">Todavía no agregaste contactos. Cuando guardes uno, aparecerá acá y en el flujo de transferencia.</div>`;
+
+  return `<section class="view with-nav simple-page aliases-page">
+    ${brandLockup()}
+    <span class="eyebrow">Contactos de transferencia</span>
+    <h1>Tus alias</h1>
+    <p class="flow-description">Agregá un contacto para encontrarlo luego en Transferir. El destino disponible será Mercado Pago.</p>
+    <form id="contact-form" class="alias-form">
+      <label class="alias-field">Nombre completo
+        <input name="name" type="text" autocomplete="name" maxlength="80" placeholder="Ej.: María Pérez" required>
+      </label>
+      <label class="alias-field">Alias de Mercado Pago
+        <input name="alias" type="text" autocomplete="off" maxlength="80" placeholder="Ej.: maria.perez.mp" required>
+      </label>
+      <label class="alias-field">CUIL
+        <input name="cuil" type="text" inputmode="numeric" autocomplete="off" maxlength="11" pattern="[0-9]{11}" placeholder="11 números, sin guiones" aria-describedby="cuil-help" required>
+      </label>
+      <p class="alias-help" id="cuil-help">El CUIL se guarda solo en este navegador para mostrarlo durante la simulación.</p>
+      <button class="primary-button" type="submit">Guardar contacto</button>
+    </form>
+    <div class="section-heading saved-alias-heading"><h2>Contactos agregados</h2></div>
+    ${contactCards}
+    ${bottomNav()}
+  </section>`;
+}
+
 function lessonTemplate(lessonId) {
   const lessons = {
     gastos: ["Ordená tus gastos", "Separá primero los compromisos fijos, después los gastos variables y, por último, el dinero destinado a objetivos. El registro sirve para detectar patrones, no para juzgar cada compra."],
@@ -405,6 +523,7 @@ function render({ keepFocus = false } = {}) {
     learn: () => secondaryTemplate("learn"),
     progress: () => secondaryTemplate("progress"),
     more: () => secondaryTemplate("more"),
+    aliases: aliasesTemplate,
   };
   root.innerHTML = state.screen.startsWith("lesson:")
     ? lessonTemplate(state.screen.split(":")[1])
@@ -523,6 +642,52 @@ function openNavigation(tab) {
   render();
 }
 
+root.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.id !== "contact-form") return;
+  event.preventDefault();
+
+  const formData = new FormData(form);
+  const name = String(formData.get("name") || "").trim();
+  const alias = String(formData.get("alias") || "").trim();
+  const cuil = String(formData.get("cuil") || "").trim();
+  if (!name || !alias || !/^\d{11}$/.test(cuil)) {
+    showToast("Completá nombre, alias y un CUIL de 11 números.");
+    return;
+  }
+  if (contacts.some((contact) => contact.alias.toLocaleLowerCase("es-AR") === alias.toLocaleLowerCase("es-AR"))) {
+    showToast("Ya existe un contacto con ese alias.");
+    return;
+  }
+
+  const contact = createSavedContact({
+    id: `saved-${Date.now()}-${savedContacts.length}`,
+    name,
+    alias,
+    cuil,
+  });
+  const nextSavedContacts = [...savedContacts, contact].map(({ id, name: contactName, alias: contactAlias, cuil: contactCuil }) => ({
+    id,
+    name: contactName,
+    alias: contactAlias,
+    cuil: contactCuil,
+  }));
+  try {
+    localStorage.setItem(savedContactsKey, JSON.stringify(nextSavedContacts));
+  } catch (error) {
+    if (error && (error.name === "SecurityError" || error.name === "QuotaExceededError")) {
+      showToast("No se pudo guardar. Revisá los permisos y el espacio disponible del navegador.");
+      return;
+    }
+    throw error;
+  }
+
+  savedContacts.push(contact);
+  contacts.push(contact);
+  render();
+  showToast("Contacto guardado para transferencias simuladas.");
+});
+
 root.addEventListener("input", (event) => {
   if (event.target.id === "recipient-search") {
     const start = event.target.selectionStart;
@@ -551,7 +716,7 @@ root.addEventListener("click", async (event) => {
       openNavigation("learn");
       break;
     case "profile":
-      openNavigation("more");
+      openNavigation("aliases");
       break;
     case "search":
       state.activeTab = "home";
@@ -650,4 +815,5 @@ root.addEventListener("click", async (event) => {
 });
 
 // Navegación inicial: toda la experiencia se ejecuta en el navegador.
+loadSavedContacts();
 render();
